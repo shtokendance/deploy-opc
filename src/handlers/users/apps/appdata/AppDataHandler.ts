@@ -88,6 +88,13 @@ export async function uploadCaptainDefinitionContent(
         )
     }
 
+    if (isDetachedBuild && captainDefinitionContent) {
+        await serviceManager.validateLocalImageDeployment(
+            appName,
+            captainDefinitionContent
+        )
+    }
+
     const promiseToDeployNewVer = serviceManager.scheduleDeployNewVersion(
         appName,
         {

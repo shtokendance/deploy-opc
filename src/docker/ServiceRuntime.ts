@@ -2,6 +2,7 @@ import type Docker = require('dockerode')
 import {
     APPLICATION_ROLLOUT_LABEL,
     AppRuntimeStatus,
+    LOCAL_APPLICATION_IMAGE_LABEL,
     TaskState,
 } from '../models/AppRuntime'
 import type { AppRuntimeDetails, RuntimeTask } from '../models/AppRuntime'
@@ -101,13 +102,18 @@ export function getServiceRuntime(
     )
     const entries = ordered.map((task) => {
         const stateChangedAt = task.Status.Timestamp
+        const container = task.Spec.ContainerSpec
+        const dockerImage = container?.Image || ''
+        const imageLabel = container?.Labels?.[LOCAL_APPLICATION_IMAGE_LABEL]
+        const [localImageID, localImageName] = imageLabel?.split(' ', 2) || []
         const runtime: RuntimeTask = {
             taskId: task.ID,
             slot: task.Slot || null,
             nodeId: task.NodeID || null,
             nodeName:
                 nodeMap.get(task.NodeID || '')?.Description?.Hostname || null,
-            image: task.Spec.ContainerSpec?.Image || '',
+            image:
+                (localImageID === dockerImage && localImageName) || dockerImage,
             state: taskState(task.Status.State),
             desiredState: taskState(task.DesiredState),
             stateChangedAt:

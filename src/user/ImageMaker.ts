@@ -97,7 +97,8 @@ export default class ImageMaker {
         captainDefinitionRelativeFilePath: string,
         appVersion: number,
         envVars: IAppEnvVar[],
-        signal?: AbortSignal
+        signal?: AbortSignal,
+        findLocalImage?: (image: string) => string | undefined
     ): Promise<IBuiltImage> {
         const self = this
 
@@ -108,6 +109,7 @@ export default class ImageMaker {
         logs.log(`Build started for ${appName}`)
 
         let gitHash = ''
+        let localImageId: string | null = null
 
         const baseDir = self.getDirectoryForRawSource(appName, appVersion)
         const rawDir = `${baseDir}/${RAW_SOURCE_DIRECTORY}`
@@ -162,6 +164,20 @@ export default class ImageMaker {
                                 `An explicit image name was provided (${providedImageName}). Therefore, no build process is needed.`
                             )
 
+                            const localReference =
+                                findLocalImage?.(providedImageName)
+                            if (localReference) {
+                                return self.dockerApi
+                                    .inspectLocalApplicationImage(
+                                        providedImageName,
+                                        localReference
+                                    )
+                                    .then((id) => {
+                                        localImageId = id
+                                        return providedImageName
+                                    })
+                            }
+
                             return self.dockerApi
                                 .isImageAvailableLocally(providedImageName)
                                 .then(function (isAvailableLocally) {
@@ -195,16 +211,29 @@ export default class ImageMaker {
                                 })
                         }
 
-                        return self.getBuildPushAndReturnImageName(
-                            captainDefinition,
-                            path.dirname(captainDefinitionAbsolutePath),
-                            tarFilePath,
-                            baseImageNameWithoutVerAndReg,
-                            appName,
-                            appVersion,
-                            envVars,
-                            signal
-                        )
+                        return self
+                            .getBuildPushAndReturnImageName(
+                                captainDefinition,
+                                path.dirname(captainDefinitionAbsolutePath),
+                                tarFilePath,
+                                baseImageNameWithoutVerAndReg,
+                                appName,
+                                appVersion,
+                                envVars,
+                                signal
+                            )
+                            .then(async (imageName) => {
+                                if (
+                                    imageName ===
+                                    `${baseImageNameWithoutVerAndReg}:${appVersion}`
+                                ) {
+                                    localImageId =
+                                        await self.dockerApi.inspectLocalApplicationImage(
+                                            imageName
+                                        )
+                                }
+                                return imageName
+                            })
                     })
             })
             .then(function (ret) {
@@ -251,6 +280,7 @@ export default class ImageMaker {
                 return {
                     imageName: fullImageName,
                     gitHash: gitHash,
+                    localImageId,
                 }
             })
             .catch(function (error) {

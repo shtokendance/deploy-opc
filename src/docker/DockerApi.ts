@@ -1,4 +1,7 @@
-import { APPLICATION_ROLLOUT_LABEL } from '../models/AppRuntime'
+import {
+    APPLICATION_ROLLOUT_LABEL,
+    LOCAL_APPLICATION_IMAGE_LABEL,
+} from '../models/AppRuntime'
 import Base64Provider = require('js-base64')
 import Docker = require('dockerode')
 import { v4 as uuid } from 'uuid'
@@ -51,6 +54,7 @@ import dockerodeUtils = require('dockerode/lib/util')
 
 const Base64 = Base64Provider.Base64
 const CAPROVER_MANAGED_SERVICE_LABEL = 'com.caprover.managed'
+const LOCAL_APPLICATION_NODE_LABEL = 'com.caprover.local-application-node'
 
 function rejectInterruptedDockerStream(
     stream: NodeJS.ReadableStream,
@@ -1155,6 +1159,29 @@ class DockerApi {
             })
     }
 
+    async inspectLocalApplicationImage(
+        imageName: string,
+        reference = imageName
+    ) {
+        const image = await this.dockerode
+            .getImage(reference)
+            .inspect()
+            .catch((error: unknown) => {
+                throw new Error(
+                    `Local application image unavailable: ${imageName}`,
+                    { cause: error }
+                )
+            })
+        if (!/^sha256:[a-f0-9]{64}$/.test(image.Id)) {
+            throw new Error(`Missing local image ID for ${imageName}`)
+        }
+        return image.Id
+    }
+
+    async checkRegistryImage(image: string, authconfig?: DockerAuthObj) {
+        await this.dockerode.getImage(image).distribution({ authconfig })
+    }
+
     pullImage(
         imageNameIncludingTag: string,
         authObj: DockerAuthObj | undefined,
@@ -2124,9 +2151,11 @@ class DockerApi {
         appObject: IAppDef | undefined,
         updateOrder: IDockerUpdateOrder | undefined,
         serviceUpdateOverride: any | undefined,
-        preDeployFunction: PreDeployFunction | undefined
+        preDeployFunction: PreDeployFunction | undefined,
+        localImageReference?: string
     ) {
         const self = this
+        let previousLocalDeployment: { node: string; image: string } | undefined
         return self.dockerode
             .getService(serviceName)
             .inspect()
@@ -2138,6 +2167,23 @@ class DockerApi {
                 updatedData.version = parseInt(data.Version.Index)
 
                 if (imageName) {
+                    const managedNode =
+                        updatedData.Labels?.[LOCAL_APPLICATION_NODE_LABEL]
+                    const placement = updatedData.TaskTemplate.Placement
+                    if (managedNode) {
+                        previousLocalDeployment = {
+                            node: managedNode,
+                            image: updatedData.TaskTemplate.ContainerSpec.Image,
+                        }
+                        delete updatedData.Labels[LOCAL_APPLICATION_NODE_LABEL]
+                        if (placement?.Constraints) {
+                            placement.Constraints =
+                                placement.Constraints.filter(
+                                    (constraint: string) =>
+                                        constraint !== `node.id==${managedNode}`
+                                )
+                        }
+                    }
                     updatedData.TaskTemplate.ContainerSpec.Image = imageName
                 }
 
@@ -2408,9 +2454,61 @@ class DockerApi {
 
                 return updatedData
             })
-            .then(function (updatedData) {
+            .then(async function (updatedData) {
                 updatedData.Labels = updatedData.Labels || {}
                 updatedData.Labels[CAPROVER_MANAGED_SERVICE_LABEL] = 'true'
+
+                const task = updatedData.TaskTemplate
+                const container = task?.ContainerSpec
+                if (container && imageName) {
+                    container.Labels = container.Labels || {}
+                    delete container.Labels[LOCAL_APPLICATION_IMAGE_LABEL]
+                    if (localImageReference && container.Image === imageName) {
+                        const nodes = await self.dockerode.listNodes()
+                        const kept =
+                            previousLocalDeployment?.image ===
+                            localImageReference
+                                ? previousLocalDeployment
+                                : undefined
+                        const targetNode =
+                            nodes.length === 1 ? nodes[0].ID : kept?.node
+                        if (targetNode) {
+                            if (nodeId && nodeId !== targetNode) {
+                                throw new Error(
+                                    `Publish ${imageName} to a registry before moving it to another node`
+                                )
+                            }
+                            const imageID =
+                                nodes.length === 1
+                                    ? await self.inspectLocalApplicationImage(
+                                          imageName,
+                                          localImageReference
+                                      )
+                                    : localImageReference
+                            const constraint = `node.id==${targetNode}`
+                            task.Placement = task.Placement || {}
+                            const rules: string[] =
+                                task.Placement.Constraints || []
+                            if (
+                                !rules.some(
+                                    (rule) =>
+                                        rule.replace(/\s/g, '') === constraint
+                                )
+                            ) {
+                                task.Placement.Constraints = [
+                                    ...rules,
+                                    constraint,
+                                ]
+                                updatedData.Labels[
+                                    LOCAL_APPLICATION_NODE_LABEL
+                                ] = targetNode
+                            }
+                            container.Image = imageID
+                            container.Labels[LOCAL_APPLICATION_IMAGE_LABEL] =
+                                `${imageID} ${imageName}`
+                        }
+                    }
+                }
 
                 return self.dockerode
                     .getService(serviceName)

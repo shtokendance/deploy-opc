@@ -629,6 +629,7 @@ class AppsDataStore {
                     if (element.version === deployedVersion) {
                         element.deployedImageName = builtImage.imageName
                         element.gitHash = builtImage.gitHash
+                        element.localImageId = builtImage.localImageId
                         found = true
                         break
                     }
@@ -650,7 +651,9 @@ class AppsDataStore {
     savePreparedBuild(
         appName: string,
         version: number,
-        result: ({ image: string } | { error: string }) & { log: string }
+        result: (
+            { image: string; localImageId?: string | null } | { error: string }
+        ) & { log: string }
     ) {
         const self = this
         return this.getAppDefinition(appName).then(function (app) {

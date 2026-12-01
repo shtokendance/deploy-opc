@@ -56,6 +56,8 @@ export interface AppRuntime {
 }
 
 export const APPLICATION_ROLLOUT_LABEL = 'com.caprover.application-rollout'
+export const LOCAL_APPLICATION_IMAGE_LABEL =
+    'com.caprover.local-application-image'
 
 export interface AppRuntimeDetails extends AppRuntime {
     rolloutId?: string

@@ -77,6 +77,137 @@ const nodes: DockerRuntimeNode[] = [
 ]
 
 describe('service runtime normalization', () => {
+    test.each([
+        [
+            'one local node with an old app name',
+            'img-captain-old-name:8',
+            1,
+            true,
+            false,
+        ],
+        [
+            'preserves the running local version after expansion',
+            'img-captain-website:8',
+            2,
+            true,
+            false,
+        ],
+        ['multiple nodes', 'img-captain-website:8', 2, false, false],
+        ['external registry', 'registry.example/website:8', 1, false, false],
+        ['unmanaged matching name', 'img-captain-website:8', 1, false, false],
+        ['missing local image', 'img-captain-website:8', 1, false, true],
+    ])(
+        'deploys with the correct image for %s',
+        async (_case, image, count, local, missing) => {
+            jest.useFakeTimers()
+            try {
+                const imageID = `sha256:${'a'.repeat(64)}`
+                const target = service()
+                const keepPinned = local && count > 1
+                Object.assign(target.Spec!, {
+                    Labels: { 'com.caprover.local-application-node': 'node-1' },
+                    TaskTemplate: {
+                        ContainerSpec: keepPinned ? { Image: imageID } : {},
+                        Placement: {
+                            Constraints: [
+                                'node.labels.storage == shared',
+                                'node.id==node-1',
+                            ],
+                        },
+                    },
+                })
+                const update = jest.fn().mockResolvedValue({})
+                const inspect = jest.fn().mockResolvedValue({ Id: imageID })
+                if (missing) {
+                    inspect.mockRejectedValue(
+                        Object.assign(new Error('Image not found'), {
+                            statusCode: 404,
+                        })
+                    )
+                }
+                const dockerApi = new DockerApi({})
+                Object.assign(dockerApi, {
+                    dockerode: {
+                        getService: () => ({
+                            inspect: async () => ({
+                                ...target,
+                                Version: { Index: 1 },
+                            }),
+                            update,
+                        }),
+                        listNodes: async () => nodes.slice(0, count),
+                        getImage: () => ({ inspect }),
+                    },
+                })
+                const deployment = dockerApi.updateService(
+                    'website',
+                    image,
+                    undefined,
+                    undefined,
+                    undefined,
+                    undefined,
+                    undefined,
+                    1,
+                    undefined,
+                    'captain',
+                    undefined,
+                    appDefinition(),
+                    undefined,
+                    undefined,
+                    undefined,
+                    local || missing || count > 1 ? imageID : undefined
+                )
+                if (missing) {
+                    await expect(deployment).rejects.toThrow(
+                        'img-captain-website:8'
+                    )
+                    expect(update).not.toHaveBeenCalled()
+                    return
+                }
+                await deployment
+                const updated: {
+                    TaskTemplate: DockerRuntimeTask['Spec'] & {
+                        Placement: { Constraints: string[] }
+                    }
+                } = update.mock.calls[0][0]
+                const container = updated.TaskTemplate.ContainerSpec
+                expect(container?.Image).toBe(local ? imageID : image)
+                expect(inspect).toHaveBeenCalledTimes(
+                    local && !keepPinned ? 1 : 0
+                )
+                expect(updated.TaskTemplate.Placement.Constraints).toEqual(
+                    local
+                        ? ['node.labels.storage == shared', 'node.id==node-1']
+                        : ['node.labels.storage == shared']
+                )
+                const replacement = task({ Spec: { ContainerSpec: container } })
+                const old = task({
+                    ID: 'old-task',
+                    Spec: { ContainerSpec: { Image: 'img-captain-website:7' } },
+                })
+                const other = task({
+                    ID: 'different-image',
+                    Spec: {
+                        ContainerSpec: {
+                            ...container,
+                            Image: `sha256:${'b'.repeat(64)}`,
+                        },
+                    },
+                })
+                expect(
+                    getServiceRuntime(target, [replacement, old, other], nodes)
+                        .currentTasks
+                ).toMatchObject([
+                    { image },
+                    { image: 'img-captain-website:7' },
+                    { image: `sha256:${'b'.repeat(64)}` },
+                ])
+            } finally {
+                jest.useRealTimers()
+            }
+        }
+    )
+
     test('returns the running timestamp and only the public task fields', () => {
         const result = getServiceRuntime(service(), [task()], nodes)
         expect(result).toEqual({
@@ -303,6 +434,7 @@ describe('authenticated runtime routes through the real Docker client', () => {
     let tasks: DockerRuntimeTask[]
     let definitions: IAllAppDefinitions
     let engineFailure: string | undefined
+    let rollbackImagePresent: boolean
     let requests: URL[]
 
     beforeEach(async () => {
@@ -311,12 +443,34 @@ describe('authenticated runtime routes through the real Docker client', () => {
         tasks = [task()]
         definitions = { website: appDefinition({ instanceCount: 7 }) }
         engineFailure = undefined
+        rollbackImagePresent = false
         requests = []
         jest.spyOn(Logger, 'e').mockImplementation()
         engine = createServer((req, res) => {
             const request = new URL(req.url!, 'http://localhost')
             requests.push(request)
             res.setHeader('Content-Type', 'application/json')
+            if (request.pathname.includes('/distribution/')) {
+                expect(req.headers['x-registry-auth']).toBeTruthy()
+                return res.end(
+                    JSON.stringify({
+                        Descriptor: { Digest: `sha256:${'a'.repeat(64)}` },
+                    })
+                )
+            }
+            if (
+                request.pathname.includes('/images/') &&
+                request.pathname.endsWith('/json')
+            ) {
+                if (!rollbackImagePresent) res.statusCode = 404
+                return res.end(
+                    JSON.stringify(
+                        rollbackImagePresent
+                            ? { Id: `sha256:${'a'.repeat(64)}` }
+                            : { message: 'missing local image' }
+                    )
+                )
+            }
             const resource = request.pathname.split('/').pop()
             if (resource === engineFailure) {
                 res.statusCode = 500
@@ -351,7 +505,20 @@ describe('authenticated runtime routes through the real Docker client', () => {
         const appsDataStore = new AppsDataStore(config, 'captain')
         const manager = Object.assign(
             Object.create(ServiceManager.prototype) as ServiceManager,
-            { dataStore: { getAppsDataStore: () => appsDataStore }, dockerApi }
+            {
+                dataStore: {
+                    getAppsDataStore: () => appsDataStore,
+                    getNameSpace: () => 'captain',
+                },
+                dockerApi,
+                dockerRegistryHelper: {
+                    getDockerAuthObjectForImageName: async () => ({
+                        serveraddress: 'registry.test',
+                        username: 'fixture',
+                        password: 'fixture',
+                    }),
+                },
+            }
         )
 
         const authenticator = new Authenticator(
@@ -396,6 +563,65 @@ describe('authenticated runtime routes through the real Docker client', () => {
             )
         )
         jest.restoreAllMocks()
+    })
+
+    test('checks only a recorded rollback image and never pulls a missing local image', async () => {
+        const image = 'img-captain-website:1'
+        const imageId = `sha256:${'a'.repeat(64)}`
+        definitions.website.versions = [
+            {
+                version: 1,
+                timeStamp: '',
+                gitHash: undefined,
+                deployedImageName: image,
+                localImageId: imageId,
+            },
+        ]
+        const endpoint = `${url}/website/rollback-image?image=`
+        const read = async (name: string) =>
+            (await fetch(endpoint + encodeURIComponent(name))).json()
+        expect(await read('img-captain-other:1')).toMatchObject({
+            status: ApiStatusCodes.NOT_FOUND,
+        })
+        expect(requests).toHaveLength(0)
+        expect(await read(image)).toMatchObject({
+            status: ApiStatusCodes.BUILD_ERROR,
+            description: expect.stringContaining(image),
+        })
+        rollbackImagePresent = true
+        expect(await read(image)).toMatchObject({
+            status: ApiStatusCodes.STATUS_OK,
+        })
+        expect(
+            requests.map((request) => decodeURIComponent(request.pathname))
+        ).toEqual([
+            `/v1.47/images/${imageId}/json`,
+            `/v1.47/images/${imageId}/json`,
+        ])
+    })
+
+    test('checks the registry manifest for an uncached rollback image', async () => {
+        const image = 'registry.test/opc/website:1'
+        definitions.website.versions = [
+            {
+                version: 1,
+                timeStamp: '',
+                gitHash: undefined,
+                deployedImageName: image,
+            },
+        ]
+        const response = await fetch(
+            `${url}/website/rollback-image?image=${encodeURIComponent(image)}`
+        )
+        expect(await response.json()).toMatchObject({
+            status: ApiStatusCodes.STATUS_OK,
+        })
+        expect(
+            requests.map((request) => decodeURIComponent(request.pathname))
+        ).toEqual([
+            `/v1.47/images/${image}/json`,
+            `/v1.47/distribution/${image}/json`,
+        ])
     })
 
     test('returns the collection envelope and uses the applied target', async () => {
