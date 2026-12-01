@@ -47,13 +47,40 @@ export interface IAppVersion {
     preparedBuild?: {
         receipt: string
         image?: string
+        localImageId?: string | null
         error?: string
         log?: string
     }
     version: number
+    localImageId?: string | null
     deployedImageName?: string // empty if the deploy is not completed
     timeStamp: string
     gitHash: string | undefined
+}
+
+export function findLocalApplicationImage(
+    versions: IAppVersion[],
+    namespace: string,
+    image: string
+): string | undefined {
+    for (const version of versions) {
+        if (version.deployedImageName === image && version.localImageId) {
+            return version.localImageId
+        }
+        const prepared = version.preparedBuild
+        if (prepared?.image !== image) continue
+        if (prepared.localImageId) return prepared.localImageId
+        if (
+            prepared.localImageId === undefined &&
+            image.startsWith(`img-${namespace}-`) &&
+            !image.includes('/') &&
+            image.split(':').length === 2 &&
+            image.endsWith(`:${version.version}`)
+        ) {
+            return image
+        }
+    }
+    return undefined
 }
 
 export interface IAppCustomDomain {

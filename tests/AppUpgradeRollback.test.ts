@@ -6,6 +6,8 @@ import { once } from 'node:events'
 import appDataRouter from '../src/routes/user/apps/appdata/AppDataRouter'
 import ImageMaker, { BuildLogsManager } from '../src/user/ImageMaker'
 import ServiceManager from '../src/user/ServiceManager'
+import { uploadCaptainDefinitionContent } from '../src/handlers/users/apps/appdata/AppDataHandler'
+import ApiStatusCodes from '../src/api/ApiStatusCodes'
 import DiskCleanupManager from '../src/user/system/DiskCleanupManager'
 import CaptainConstants from '../src/utils/CaptainConstants'
 
@@ -169,6 +171,118 @@ describe('App upgrade, rollback, and cleanup regressions', () => {
         )
         expect(dockerApi.pullImage).not.toHaveBeenCalled()
         await fs.remove(tmpDir)
+    })
+
+    test('detached deployment reports missing local image before queueing the change', async () => {
+        const image = 'img-captain-old-name:1'
+        const localImageId = `sha256:${'a'.repeat(64)}`
+        const inspectLocalApplicationImage = jest
+            .fn()
+            .mockRejectedValue(
+                new Error(`Local application image unavailable: ${image}`)
+            )
+        const manager = Object.create(
+            ServiceManager.prototype
+        ) as ServiceManager
+        const scheduleDeployNewVersion = jest.fn()
+        Object.assign(manager, {
+            scheduleDeployNewVersion,
+            dockerApi: { inspectLocalApplicationImage },
+            dataStore: {
+                getNameSpace: () => 'captain',
+                getAppsDataStore: () => ({
+                    getAppDefinition: async () => ({
+                        versions: [
+                            {
+                                version: 1,
+                                deployedImageName: image,
+                                localImageId,
+                            },
+                        ],
+                    }),
+                }),
+            },
+        })
+        await expect(
+            uploadCaptainDefinitionContent(
+                {
+                    appName: 'renamed',
+                    isDetachedBuild: true,
+                    captainDefinitionContent: JSON.stringify({
+                        schemaVersion: 2,
+                        imageName: image,
+                    }),
+                },
+                manager
+            )
+        ).rejects.toMatchObject({
+            captainErrorType: ApiStatusCodes.BUILD_ERROR,
+            apiMessage: expect.stringContaining(image),
+        })
+        expect(inspectLocalApplicationImage).toHaveBeenCalledWith(
+            image,
+            localImageId
+        )
+        expect(scheduleDeployNewVersion).not.toHaveBeenCalled()
+    })
+
+    test('ImageMaker does not pull a missing image known to be built locally', async () => {
+        const tmpDir = await fs.mkdtemp(
+            path.join(os.tmpdir(), 'deploy-opc-test-')
+        )
+        jest.replaceProperty(
+            CaptainConstants,
+            'captainRawSourceDirectoryBase',
+            tmpDir
+        )
+        const localImage = 'img-captain-old-name:1'
+        const localID = `sha256:${'a'.repeat(64)}`
+        const dockerApi = {
+            isImageAvailableLocally: jest.fn().mockResolvedValue(false),
+            inspectLocalApplicationImage: jest
+                .fn()
+                .mockRejectedValue(
+                    new Error(
+                        `Local application image unavailable: ${localImage}`
+                    )
+                ),
+            pullImage: jest.fn().mockResolvedValue(undefined),
+        }
+        const maker = new ImageMaker(
+            {} as any,
+            dockerApi as any,
+            'captain',
+            new BuildLogsManager()
+        )
+        try {
+            await expect(
+                maker.ensureImage(
+                    {
+                        captainDefinitionContentSource: {
+                            captainDefinitionContent: JSON.stringify({
+                                schemaVersion: 2,
+                                imageName: localImage,
+                            }),
+                            gitHash: '',
+                        },
+                    },
+                    'demo',
+                    './captain-definition',
+                    2,
+                    [],
+                    undefined,
+                    (image: string) =>
+                        image === localImage ? localID : undefined
+                )
+            ).rejects.toThrow(localImage)
+            expect(dockerApi.inspectLocalApplicationImage).toHaveBeenCalledWith(
+                localImage,
+                localID
+            )
+            expect(dockerApi.pullImage).not.toHaveBeenCalled()
+        } finally {
+            await fs.remove(tmpDir)
+        }
     })
 
     test('ImageMaker.ensureImage pulls remote image when not available locally', async () => {

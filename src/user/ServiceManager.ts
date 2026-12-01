@@ -5,6 +5,7 @@ import DockerApi, { IDockerUpdateOrders } from '../docker/DockerApi'
 import { CandidateRequest, CandidateSandbox } from '../docker/DeliveryCandidate'
 import {
     AppDeployTokenConfig,
+    findLocalApplicationImage,
     IAppDef,
     IAppEnvVar,
     IAppPort,
@@ -119,6 +120,37 @@ class ServiceManager {
 
     isInited() {
         return this.isReady
+    }
+
+    async validateLocalImageDeployment(appName: string, definition: string) {
+        let parsed: { schemaVersion?: number; imageName?: unknown } | null
+        try {
+            parsed = JSON.parse(definition)
+        } catch {
+            return
+        }
+        if (parsed?.schemaVersion !== 2 || typeof parsed.imageName !== 'string')
+            return
+
+        const app = await this.dataStore
+            .getAppsDataStore()
+            .getAppDefinition(appName)
+        const reference = findLocalApplicationImage(
+            app.versions ?? [],
+            this.dataStore.getNameSpace(),
+            parsed.imageName
+        )
+        if (!reference) return
+        const imageName = parsed.imageName
+        await this.dockerApi
+            .inspectLocalApplicationImage(imageName, reference)
+            .catch((error: unknown) => {
+                if (!(error instanceof Error)) throw error
+                throw ApiStatusCodes.createError(
+                    ApiStatusCodes.BUILD_ERROR,
+                    error.message
+                )
+            })
     }
 
     scheduleDeployNewVersion(appName: string, source: IImageSource) {
@@ -245,7 +277,13 @@ class ServiceManager {
                             app.captainDefinitionRelativeFilePath,
                             appVersion,
                             envVars,
-                            cancellation?.signal
+                            cancellation?.signal,
+                            (image) =>
+                                findLocalApplicationImage(
+                                    app.versions ?? [],
+                                    dataStore.getNameSpace(),
+                                    image
+                                )
                         )
                     })
             })
@@ -256,6 +294,9 @@ class ServiceManager {
                         .getAppsDataStore()
                         .savePreparedBuild(appName, deployedVersion, {
                             image: builtImage.imageName,
+                            ...(builtImage.localImageId !== undefined
+                                ? { localImageId: builtImage.localImageId }
+                                : {}),
                             log: self.buildLogTail(appName),
                         })
                 }
@@ -1197,6 +1238,44 @@ class ServiceManager {
         return { appName, ...metrics }
     }
 
+    async checkRollbackImage(appName: string, image: string) {
+        const app = await this.dataStore
+            .getAppsDataStore()
+            .getAppDefinition(appName)
+        if (
+            !app.versions.some((version) => version.deployedImageName === image)
+        ) {
+            throw ApiStatusCodes.createError(
+                ApiStatusCodes.NOT_FOUND,
+                'Image is not recorded for this application'
+            )
+        }
+        const localReference = findLocalApplicationImage(
+            app.versions,
+            this.dataStore.getNameSpace(),
+            image
+        )
+        try {
+            if (localReference) {
+                await this.dockerApi.inspectLocalApplicationImage(
+                    image,
+                    localReference
+                )
+            } else if (!(await this.dockerApi.isImageAvailableLocally(image))) {
+                const auth =
+                    await this.dockerRegistryHelper.getDockerAuthObjectForImageName(
+                        image
+                    )
+                await this.dockerApi.checkRegistryImage(image, auth)
+            }
+        } catch {
+            throw ApiStatusCodes.createError(
+                ApiStatusCodes.BUILD_ERROR,
+                `Rollback image unavailable: ${image}`
+            )
+        }
+    }
+
     async setApplicationWriteHold(appName: string, hold: boolean) {
         if (this.isAppBuilding(appName)) {
             throw new Error(
@@ -1395,7 +1474,14 @@ class ServiceManager {
                     app,
                     IDockerUpdateOrders.AUTO,
                     Utils.convertYamlOrJsonToObject(app.serviceUpdateOverride),
-                    preDeployFunction
+                    preDeployFunction,
+                    imageName
+                        ? findLocalApplicationImage(
+                              app.versions,
+                              dataStore.getNameSpace(),
+                              imageName
+                          )
+                        : undefined
                 )
             })
             .then(function () {

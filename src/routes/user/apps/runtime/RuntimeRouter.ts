@@ -110,6 +110,28 @@ router.post<{ appName: string }>(
     }
 )
 
+router.get('/:appName/rollback-image', function (req, res) {
+    const { serviceManager } =
+        InjectionExtractor.extractUserFromInjected(res).user
+    const image = req.query.image
+    if (typeof image !== 'string' || !image || image.length > 255) {
+        return res.send(
+            new BaseApi(
+                ApiStatusCodes.ILLEGAL_PARAMETER,
+                'A rollback image is required'
+            )
+        )
+    }
+    return serviceManager
+        .checkRollbackImage(req.params.appName, image)
+        .then(function () {
+            res.send(
+                new BaseApi(ApiStatusCodes.STATUS_OK, 'Rollback image verified')
+            )
+        })
+        .catch(ApiStatusCodes.createCatcher(res))
+})
+
 router.get('/:appName/write-hold', function (req, res) {
     const { serviceManager } =
         InjectionExtractor.extractUserFromInjected(res).user
