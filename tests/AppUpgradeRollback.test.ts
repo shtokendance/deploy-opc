@@ -510,6 +510,7 @@ describe('App upgrade, rollback, and cleanup regressions', () => {
             '{"TaskTemplate":{}}',
             true,
             { enabled: false },
+            undefined,
             true
         )
 

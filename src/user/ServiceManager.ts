@@ -784,7 +784,8 @@ class ServiceManager {
             snapshot.websocketSupport,
             snapshot.appDeployTokenConfig || {
                 enabled: false,
-            }
+            },
+            snapshot.redirectDomainStatusCode || 302
         )
     }
 
@@ -818,6 +819,7 @@ class ServiceManager {
         serviceUpdateOverride: string,
         websocketSupport: boolean,
         appDeployTokenConfig: AppDeployTokenConfig,
+        redirectDomainStatusCode: number | undefined,
         skipServiceUpdate?: boolean
     ) {
         const self = this
@@ -967,7 +969,8 @@ class ServiceManager {
                         preDeployFunction,
                         serviceUpdateOverride,
                         websocketSupport,
-                        appDeployTokenConfig
+                        appDeployTokenConfig,
+                        redirectDomainStatusCode
                     )
             })
             .then(function () {
@@ -1232,9 +1235,8 @@ class ServiceManager {
             appName,
             !!app.isLegacyAppName
         )
-        const metrics = await this.dockerApi.getServiceResourceMetrics(
-            serviceName
-        )
+        const metrics =
+            await this.dockerApi.getServiceResourceMetrics(serviceName)
         return { appName, ...metrics }
     }
 
