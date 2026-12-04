@@ -34,6 +34,10 @@ const configs = {
 
     captainServiceName: 'captain-captain' as string,
 
+    nginxServiceName: 'captain-nginx' as string,
+
+    certbotServiceName: 'captain-certbot' as string,
+
     version: getReleaseConfigValue('CAPROVER_VERSION'),
 
     defaultMaxLogSize: '512m',
@@ -196,13 +200,17 @@ const data = {
 
     captainSaltSecretKey: 'captain-salt',
 
-    nginxServiceName: 'captain-nginx',
+    get nginxServiceName(): string {
+        return configs.nginxServiceName || 'captain-nginx'
+    },
 
     get captainServiceName(): string {
         return configs.captainServiceName || 'captain-captain'
     },
 
-    certbotServiceName: 'captain-certbot',
+    get certbotServiceName(): string {
+        return configs.certbotServiceName || 'captain-certbot'
+    },
 
     goAccessContainerName: 'captain-goaccess-container',
 
