@@ -38,6 +38,8 @@ const configs = {
 
     certbotServiceName: 'captain-certbot' as string,
 
+    appImagePrefix: (EnvVars.CAPTAIN_APP_IMAGE_PREFIX || '') as string,
+
     version: getReleaseConfigValue('CAPROVER_VERSION'),
 
     defaultMaxLogSize: '512m',
@@ -252,6 +254,19 @@ const data = {
         ',996,7946,4789,2377/tcp; ufw allow 7946,4789,2377/udp; ',
 
     gitShaEnvVarKey: 'CAPROVER_GIT_COMMIT_SHA',
+
+    getAppImagePrefix(namespace: string): string {
+        const prefix = (configs.appImagePrefix || '').trim()
+        if (!prefix) {
+            return `img-${namespace}-`
+        }
+        if (!/^[a-z0-9][a-z0-9._-]*$/.test(prefix)) {
+            throw new Error(
+                `Invalid appImagePrefix: "${prefix}". Expected lowercase Docker repository prefix characters [a-z0-9._-].`
+            )
+        }
+        return prefix
+    },
 }
 
 function overrideConfigFromFile(fileName: string) {
