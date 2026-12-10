@@ -1,3 +1,4 @@
+import { quote } from 'shell-quote'
 import {
     APPLICATION_ROLLOUT_LABEL,
     LOCAL_APPLICATION_IMAGE_LABEL,
@@ -963,7 +964,16 @@ class DockerApi {
         token: string,
         workerIp: string
     ) {
-        return `docker swarm join --token ${token} ${captainIpAddress}:2377 --advertise-addr ${workerIp}:2377`
+        return quote([
+            'docker',
+            'swarm',
+            'join',
+            '--token',
+            token,
+            captainIpAddress + ':2377',
+            '--advertise-addr',
+            workerIp + ':2377',
+        ])
     }
 
     getNodesInfo() {

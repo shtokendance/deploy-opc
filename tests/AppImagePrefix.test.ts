@@ -1,3 +1,6 @@
+import * as fs from 'fs'
+import * as os from 'os'
+import * as path from 'path'
 import { findLocalApplicationImage } from '../src/models/AppDefinition'
 import ImageMaker, { BuildLogsManager } from '../src/user/ImageMaker'
 import CaptainConstants from '../src/utils/CaptainConstants'
@@ -132,14 +135,27 @@ describe('Configurable application image prefix', () => {
             'captain',
             new BuildLogsManager()
         )
+        const tempBaseDir = path.join(
+            os.tmpdir(),
+            'caprover-app-image-prefix-test'
+        )
+        jest.spyOn(
+            imageMaker as any,
+            'getDirectoryForRawSource'
+        ).mockReturnValue(tempBaseDir)
         jest.spyOn(
             imageMaker as any,
             'extractContentIntoDestDirectory'
-        ).mockResolvedValue('')
+        ).mockImplementation(async (...args: unknown[]) => {
+            fs.mkdirSync(args[1] as string, { recursive: true })
+            return ''
+        })
         jest.spyOn(
             imageMaker as any,
             'getAbsolutePathOfCaptainDefinition'
-        ).mockResolvedValue('/tmp/captain-definition')
+        ).mockResolvedValue(
+            path.join(tempBaseDir, 'source_files', 'captain-definition')
+        )
         jest.spyOn(imageMaker as any, 'getCaptainDefinition').mockResolvedValue(
             {
                 schemaVersion: 2,
@@ -165,6 +181,7 @@ describe('Configurable application image prefix', () => {
 
         expect(buildSpy).toHaveBeenCalledWith(
             expect.anything(),
+            expect.any(String),
             expect.any(String),
             expect.any(String),
             'img-opc-demo',
