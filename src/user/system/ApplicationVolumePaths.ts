@@ -496,7 +496,7 @@ export async function inspectApplicationVolumePaths(
     return results
 }
 
-function writeChunk(stream: Writable, chunk: Buffer): Promise<void> {
+function writeChunk(stream: Writable, chunk: Uint8Array): Promise<void> {
     return new Promise((resolve, reject) => {
         if (stream.write(chunk)) {
             resolve()
