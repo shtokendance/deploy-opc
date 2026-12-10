@@ -1,3 +1,4 @@
+import CaptainConstants from '../utils/CaptainConstants'
 import { IHashMapGeneric } from './ICacheGeneric'
 
 export type IAllAppDefinitions = IHashMapGeneric<IAppDef>
@@ -72,7 +73,8 @@ export function findLocalApplicationImage(
         if (prepared.localImageId) return prepared.localImageId
         if (
             prepared.localImageId === undefined &&
-            image.startsWith(`img-${namespace}-`) &&
+            (image.startsWith(CaptainConstants.getAppImagePrefix(namespace)) ||
+                image.startsWith(`img-${namespace}-`)) &&
             !image.includes('/') &&
             image.split(':').length === 2 &&
             image.endsWith(`:${version.version}`)

@@ -115,9 +115,9 @@ export default class ImageMaker {
         const rawDir = `${baseDir}/${RAW_SOURCE_DIRECTORY}`
         const tarFilePath = `${baseDir}/${TAR_FILE_NAME_READY_FOR_DOCKER}`
 
-        const baseImageNameWithoutVerAndReg = `img-${this.namespace}-${
-            appName // img-captain-myapp
-        }`
+        const baseImageNameWithoutVerAndReg = `${CaptainConstants.getAppImagePrefix(
+            this.namespace
+        )}${appName}`
         let fullImageName = '' // repo.domain.com:998/username/reponame:8
 
         return Promise.resolve() //
